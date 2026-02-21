@@ -343,6 +343,29 @@ def visualization_ui(default_title="Curve Fit Plot"):
                 "Use custom display names in legend entries", True, key="leg_use_disp",
                 help="Uses the display name you set per-line instead of the auto-generated fit description."
             )
+            st.markdown("**Custom text box near legend**")
+            params['legend_custom_text'] = st.text_area(
+                "Text to display in a box next to the legend (leave empty to skip)",
+                value="", key="leg_custom_text", height=80,
+                help="Use \\n for line breaks. Displayed as a styled box on the plot, near the legend."
+            ).replace('\\n', '\n')
+            if params['legend_custom_text'].strip():
+                lcol1, lcol2 = st.columns(2)
+                with lcol1:
+                    params['legend_custom_text_corner'] = st.selectbox(
+                        "Box corner", ["upper left", "upper right", "lower left", "lower right"],
+                        index=1, key="leg_ctxt_corner")
+                    params['legend_custom_text_bg']     = st.color_picker("Box background", "#fffff0", key="leg_ctxt_bg")
+                with lcol2:
+                    params['legend_custom_text_fs']     = st.slider("Font size", 6, 18, 9, key="leg_ctxt_fs")
+                    params['legend_custom_text_color']  = st.color_picker("Text colour", "#000000", key="leg_ctxt_fc")
+                    params['legend_custom_text_alpha']  = st.slider("Box alpha", 0.1, 1.0, 0.88, 0.05, key="leg_ctxt_alpha")
+            else:
+                params['legend_custom_text_corner'] = "upper right"
+                params['legend_custom_text_bg']     = "#fffff0"
+                params['legend_custom_text_fs']     = 9
+                params['legend_custom_text_color']  = "#000000"
+                params['legend_custom_text_alpha']  = 0.88
         else:
             params['legend_loc']               = 'best'
             params['legend_fontsize']          = 10
@@ -371,6 +394,31 @@ def visualization_ui(default_title="Curve Fit Plot"):
             params['r2_box_loc']      = "upper left"
             params['r2_box_fontsize'] = 9
             params['r2_box_bg']       = "#fffff0"
+
+        st.divider()
+        st.markdown("**Quick annotation box**")
+        params['annot_custom_text'] = st.text_area(
+            "Write anything to display as a box on the plot (leave empty to skip)",
+            value="", key="annot_custom_text", height=90,
+            help="Use \\n for line breaks. Styled box placed on the plot axes."
+        ).replace('\\n', '\n')
+        if params['annot_custom_text'].strip():
+            acol1, acol2 = st.columns(2)
+            with acol1:
+                params['annot_custom_corner'] = st.selectbox(
+                    "Box corner", ["upper left", "upper right", "lower left", "lower right"],
+                    index=0, key="annot_corner")
+                params['annot_custom_bg']     = st.color_picker("Box background", "#e8f4f8", key="annot_bg")
+            with acol2:
+                params['annot_custom_fs']     = st.slider("Font size", 6, 18, 9, key="annot_fs")
+                params['annot_custom_color']  = st.color_picker("Text colour", "#000000", key="annot_fc")
+                params['annot_custom_alpha']  = st.slider("Box alpha", 0.1, 1.0, 0.88, 0.05, key="annot_alpha")
+        else:
+            params['annot_custom_corner'] = "upper left"
+            params['annot_custom_bg']     = "#e8f4f8"
+            params['annot_custom_fs']     = 9
+            params['annot_custom_color']  = "#000000"
+            params['annot_custom_alpha']  = 0.88
 
         st.divider()
 
@@ -478,6 +526,32 @@ def visualization_ui(default_title="Curve Fit Plot"):
             "Draws a floating name label **directly on or beside each fitted curve**, "
             "independent of the legend. The display name set in the Line Selection table is used."
         )
+
+        st.markdown("**Custom line name box**")
+        params['linename_custom_text'] = st.text_area(
+            "Write anything to display as a box in this section on the plot (leave empty to skip)",
+            value="", key="linename_custom_text", height=80,
+            help="Use \\n for line breaks. Shown as a styled text box on the plot."
+        ).replace('\\n', '\n')
+        if params['linename_custom_text'].strip():
+            lncol1, lncol2 = st.columns(2)
+            with lncol1:
+                params['linename_custom_corner'] = st.selectbox(
+                    "Box corner", ["upper left", "upper right", "lower left", "lower right"],
+                    index=3, key="lnbox_corner")
+                params['linename_custom_bg']     = st.color_picker("Box background", "#fff8e1", key="lnbox_bg")
+            with lncol2:
+                params['linename_custom_fs']     = st.slider("Font size", 6, 18, 9, key="lnbox_fs")
+                params['linename_custom_color']  = st.color_picker("Text colour", "#000000", key="lnbox_fc")
+                params['linename_custom_alpha']  = st.slider("Box alpha", 0.1, 1.0, 0.88, 0.05, key="lnbox_alpha")
+        else:
+            params['linename_custom_corner'] = "lower right"
+            params['linename_custom_bg']     = "#fff8e1"
+            params['linename_custom_fs']     = 9
+            params['linename_custom_color']  = "#000000"
+            params['linename_custom_alpha']  = 0.88
+
+        st.divider()
         params['linelabel_enabled'] = st.checkbox("Enable on-curve line name labels", False)
 
         if params['linelabel_enabled']:
@@ -1071,6 +1145,38 @@ def _apply_custom_boxes(ax, viz_params, metrics_entries, auto_metrics_text,
         )
 
 
+def _render_simple_text_box(ax, params, text_key, corner_key, bg_key, fs_key, color_key, alpha_key, ff):
+    """Render a single user-written text box on ax if the text is non-empty."""
+    text = params.get(text_key, '').strip()
+    if not text:
+        return
+    LOC = {
+        "upper left":  (0.03, 0.97, 'top',    'left'),
+        "upper right": (0.97, 0.97, 'top',    'right'),
+        "lower left":  (0.03, 0.03, 'bottom', 'left'),
+        "lower right": (0.97, 0.03, 'bottom', 'right'),
+    }
+    corner = params.get(corner_key, 'upper left')
+    bx, by, bva, bha = LOC.get(corner, (0.03, 0.97, 'top', 'left'))
+    ax.text(
+        bx, by, text,
+        transform=ax.transAxes,
+        fontsize=params.get(fs_key, 9),
+        verticalalignment=bva,
+        horizontalalignment=bha,
+        fontfamily=ff,
+        color=params.get(color_key, '#000000'),
+        bbox=dict(
+            boxstyle='round,pad=0.5',
+            facecolor=params.get(bg_key, '#fffff0'),
+            edgecolor=params.get(color_key, '#000000'),
+            alpha=params.get(alpha_key, 0.88),
+        ),
+        zorder=14,
+        clip_on=False,
+    )
+
+
 def _smooth_info_str(sm_method, viz_params):
     if sm_method == "Moving Average":
         return f" | Moving Avg w={viz_params.get('post_smooth_window', 11)}"
@@ -1287,6 +1393,20 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
     else:
         if ax.get_legend():
             ax.get_legend().remove()
+
+    # ── Simple custom text boxes (Legend / Annotations / Line Name sections) ──
+    _render_simple_text_box(ax, params, 'legend_custom_text',
+                            'legend_custom_text_corner', 'legend_custom_text_bg',
+                            'legend_custom_text_fs', 'legend_custom_text_color',
+                            'legend_custom_text_alpha', ff)
+    _render_simple_text_box(ax, params, 'annot_custom_text',
+                            'annot_custom_corner', 'annot_custom_bg',
+                            'annot_custom_fs', 'annot_custom_color',
+                            'annot_custom_alpha', ff)
+    _render_simple_text_box(ax, params, 'linename_custom_text',
+                            'linename_custom_corner', 'linename_custom_bg',
+                            'linename_custom_fs', 'linename_custom_color',
+                            'linename_custom_alpha', ff)
 
     # Layout
     if params.get('constrained_layout', False):
