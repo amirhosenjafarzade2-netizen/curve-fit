@@ -9,7 +9,6 @@ from matplotlib.ticker import MultipleLocator, AutoMinorLocator, LogLocator
 import numpy as np
 import io
 
-
 # ── Preset themes ────────────────────────────────────────────────────────────
 
 THEMES = {
@@ -86,6 +85,40 @@ LINE_STYLES = {
 
 SCALE_OPTIONS = ["linear", "log", "symlog", "logit"]
 
+# ── Default colors for multi-line plots ──────────────────────────────────────
+
+DEFAULT_LINE_COLORS = [
+    "#d32f2f", "#1976d2", "#388e3c", "#f57c00", "#7b1fa2",
+    "#0097a7", "#c62828", "#283593", "#e65100", "#4a148c",
+    "#006064", "#827717", "#37474f", "#bf360c", "#1a237e",
+]
+DEFAULT_POINT_COLORS = [
+    "#ef9a9a", "#90caf9", "#a5d6a7", "#ffcc80", "#ce93d8",
+    "#80deea", "#ef5350", "#5c6bc0", "#ffa726", "#ab47bc",
+    "#26c6da", "#d4e157", "#78909c", "#ff7043", "#3949ab",
+]
+
+# Parametric sub-modes available for visualization
+PARAMETRIC_METHODS = [
+    "Parametric Spline",
+    "Path Interpolation",
+    "Bezier Spline",
+    "Catmull-Rom Spline",
+    "Cubic Hermite Spline",
+    "NURBS (Non-Uniform Rational B-Spline)",
+    "Akima Spline",
+    "PCHIP (Piecewise Cubic Hermite)",
+]
+
+# All fitting method categories
+FUNCTIONAL_METHODS = [
+    "Polynomial", "Exponential", "Logarithmic", "Compound Poly+Log",
+    "Spline", "Savitzky-Golay", "LOWESS", "Exponential Smoothing",
+    "Gaussian Smoothing", "Wavelet Denoising", "Random Forest",
+]
+
+ALL_VIZ_METHODS = FUNCTIONAL_METHODS + PARAMETRIC_METHODS
+
 
 # ── Main UI ──────────────────────────────────────────────────────────────────
 
@@ -107,7 +140,6 @@ def visualization_ui(default_title="Curve Fit Plot"):
         theme = THEMES[theme_name]
 
     def t(key, default):
-        """Pull value from theme, falling back to default."""
         return theme.get(key, default) if theme else default
 
     # ── Figure size & layout ─────────────────────────────────────────────────
@@ -397,44 +429,24 @@ def visualization_ui(default_title="Curve Fit Plot"):
                 "Post-fit line smoothing",
                 ["None", "Moving Average", "Gaussian", "Spline Resample"],
                 index=0,
-                help=(
-                    "Applies a visual smoothing pass on top of the already-fitted curve.\n"
-                    "• Moving Average – simple rolling mean, good for step-like artifacts.\n"
-                    "• Gaussian – bell-curve weighted kernel, smooth and natural.\n"
-                    "• Spline Resample – fits a cubic spline through the rendered points."
-                )
             )
         with col2:
             if params['post_smooth_method'] != "None":
                 if params['post_smooth_method'] == "Moving Average":
-                    params['post_smooth_window'] = st.slider(
-                        "Window size (pts)", 3, 201, 11, step=2,
-                        help="Number of consecutive points averaged. Must be odd."
-                    )
-                    # enforce odd
+                    params['post_smooth_window'] = st.slider("Window size (pts)", 3, 201, 11, step=2)
                     if params['post_smooth_window'] % 2 == 0:
                         params['post_smooth_window'] += 1
-                    params['post_smooth_sigma'] = 1.0   # unused
+                    params['post_smooth_sigma'] = 1.0
                     params['post_smooth_spline_s'] = 0.0
                 elif params['post_smooth_method'] == "Gaussian":
-                    params['post_smooth_sigma'] = st.slider(
-                        "Gaussian sigma (pts)", 1.0, 100.0, 10.0, step=1.0,
-                        help="Standard deviation of the Gaussian kernel in curve-point units. "
-                             "Larger = smoother."
-                    )
+                    params['post_smooth_sigma'] = st.slider("Gaussian sigma (pts)", 1.0, 100.0, 10.0, step=1.0)
                     params['post_smooth_window'] = 5
                     params['post_smooth_spline_s'] = 0.0
                 elif params['post_smooth_method'] == "Spline Resample":
-                    params['post_smooth_spline_s'] = st.slider(
-                        "Spline smoothing factor", 0.0, 1.0, 0.1, step=0.01,
-                        help="0 = interpolate exactly, 1 = very smooth. Internally scaled to data range."
-                    )
+                    params['post_smooth_spline_s'] = st.slider("Spline smoothing factor", 0.0, 1.0, 0.1, step=0.01)
                     params['post_smooth_window'] = 5
                     params['post_smooth_sigma'] = 1.0
-                params['post_smooth_preserve_endpoints'] = st.checkbox(
-                    "Preserve endpoints", True,
-                    help="Pin the first and last point of the smoothed line to the original values."
-                )
+                params['post_smooth_preserve_endpoints'] = st.checkbox("Preserve endpoints", True)
             else:
                 params['post_smooth_window'] = 5
                 params['post_smooth_sigma'] = 1.0
@@ -450,34 +462,372 @@ def visualization_ui(default_title="Curve Fit Plot"):
     return params
 
 
+# ── Plot Customization mode — full rendering logic (moved from app.py) ────────
+
+def render_plot_customization_mode(lines, lines_param, fit_funcs, plot_funcs):
+    """
+    Full rendering logic for the Plot Customization mode.
+    Supports both functional methods (Polynomial, Spline, etc.)
+    and parametric methods (Parametric Spline, Bezier, etc.).
+
+    Args:
+        lines        : parsed lines from parse_excel (sorted, averaged)
+        lines_param  : parsed lines from parse_excel (unsorted, raw — for parametric)
+        fit_funcs    : dict of functional fitting functions
+        plot_funcs   : dict of functional plot functions
+    """
+    from parametric_modes import generate_parametric_data
+    from random_forest import random_forest_ui
+
+    st.markdown(
+        "Choose a fitting method (functional **or** parametric), customize the plot appearance, "
+        "then select one or more lines to render together on a single graph — each with its own color."
+    )
+
+    # ── Method selection ─────────────────────────────────────────────────────
+    method_category = st.radio(
+        "Method category",
+        ["Functional (curve fit)", "Parametric (non-functional curves)"],
+        horizontal=True,
+        key="viz_cat"
+    )
+    is_parametric = method_category.startswith("Parametric")
+
+    fit_params = {}
+    min_points_viz = 3
+
+    if is_parametric:
+        method = st.selectbox("Choose Parametric Method", PARAMETRIC_METHODS, key="viz_param_method")
+        # Parametric smoothness controls
+        st.markdown("---")
+        st.markdown("**Parametric smoothing** — `0` = exact interpolation through every point.")
+        smooth_mode = st.radio("Smoothness input mode",
+                               ["Simple (0–10 scale)", "Raw s value (advanced)"],
+                               horizontal=True, key="viz_param_smooth_mode")
+        if smooth_mode == "Simple (0–10 scale)":
+            simple_s = st.slider("Smoothness", 0.0, 10.0, 0.0, 0.1, key="viz_param_smooth")
+            fit_params['smoothness'] = simple_s
+            fit_params['smoothness_simple'] = True
+        else:
+            fit_params['smoothness'] = st.number_input("Raw s value", min_value=0.0, value=0.0,
+                                                        step=0.5, format="%.2f", key="viz_param_raw_s")
+            fit_params['smoothness_simple'] = False
+        fit_params['n_points'] = st.number_input(
+            "Smoothed points per line", min_value=10, max_value=2000, value=300, step=10,
+            key="viz_param_npts"
+        )
+        fit_params['sub_mode'] = method
+        min_points_viz = 2
+
+    else:
+        method = st.selectbox("Choose Functional Fitting Method", FUNCTIONAL_METHODS, key="viz_method")
+        if method == "Polynomial":
+            fit_params['degree'] = st.number_input("Polynomial Degree", 1, 10, 2, key="viz_deg")
+            min_points_viz = fit_params['degree'] + 1
+        elif method == "Spline":
+            fit_params['degree'] = st.number_input("Spline Degree (1-5)", 1, 5, 3, key="viz_spldeg")
+            min_points_viz = fit_params['degree'] + 1
+        elif method == "Savitzky-Golay":
+            fit_params['window'] = st.number_input("Window length (odd ≥3)", 3, 101, 5, step=2, key="viz_win")
+            fit_params['polyorder'] = st.number_input("Polynomial order", 0, 5, 2, key="viz_po")
+            min_points_viz = fit_params['window']
+        elif method == "LOWESS":
+            fit_params['frac'] = st.slider("LOWESS fraction", 0.1, 1.0, 0.3, 0.05, key="viz_frac")
+        elif method == "Exponential Smoothing":
+            fit_params['alpha'] = st.slider("Alpha", 0.0, 1.0, 0.5, 0.05, key="viz_alpha")
+        elif method == "Gaussian Smoothing":
+            fit_params['sigma'] = st.number_input("Sigma", 0.1, 10.0, 1.0, 0.1, key="viz_sigma")
+        elif method == "Wavelet Denoising":
+            fit_params['wavelet'] = st.selectbox("Wavelet", ['db4', 'haar', 'sym4', 'coif1'], key="viz_wav")
+            fit_params['level'] = st.number_input("Level", 1, 5, 1, key="viz_lvl")
+            fit_params['threshold'] = st.slider("Threshold", 0.0, 1.0, 0.1, 0.05, key="viz_thr")
+        elif method == "Random Forest":
+            fit_params = random_forest_ui()
+
+    st.markdown("---")
+
+    # ── Visualization appearance controls ────────────────────────────────────
+    viz_params = visualization_ui(default_title="Curve Fit Plot")
+
+    st.markdown("---")
+
+    # ── Line selection table ─────────────────────────────────────────────────
+    st.subheader("Line Selection")
+
+    # Use appropriate line list depending on mode
+    source_lines = lines_param if is_parametric else lines
+    line_names = [l[0] for l in source_lines]
+
+    include_all = st.checkbox("Include all lines", value=True, key="viz_include_all")
+
+    hcols = st.columns([2, 1, 1, 1, 1, 1])
+    hcols[0].markdown("**Line name**")
+    hcols[1].markdown("**Include**")
+    hcols[2].markdown("**Line color**")
+    hcols[3].markdown("**Point color**")
+    hcols[4].markdown("**Show fit**")
+    hcols[5].markdown("**Show points**")
+    st.divider()
+
+    line_configs = []
+    for i, name in enumerate(line_names):
+        default_lc = DEFAULT_LINE_COLORS[i % len(DEFAULT_LINE_COLORS)]
+        default_pc = DEFAULT_POINT_COLORS[i % len(DEFAULT_POINT_COLORS)]
+        row = st.columns([2, 1, 1, 1, 1, 1])
+        row[0].markdown(f"**{name}**")
+        included = row[1].checkbox("", value=include_all, key=f"viz_inc_{i}",
+                                   label_visibility="collapsed")
+        lc = row[2].color_picker("", default_lc, key=f"viz_lc_{i}",
+                                  label_visibility="collapsed")
+        pc = row[3].color_picker("", default_pc, key=f"viz_pc_{i}",
+                                  label_visibility="collapsed")
+        show_fit = row[4].checkbox("", value=True, key=f"viz_sf_{i}",
+                                   label_visibility="collapsed")
+        show_pts = row[5].checkbox("", value=True, key=f"viz_sp_{i}",
+                                   label_visibility="collapsed")
+        if included:
+            line_configs.append({
+                'name': name,
+                'line_color': lc,
+                'point_color': pc,
+                'show_points': show_pts,
+                'show_fit': show_fit,
+            })
+
+    # ── Render button ────────────────────────────────────────────────────────
+    if not line_configs:
+        st.info("Select at least one line to render.")
+        return
+
+    if not st.button("Render Customized Plot"):
+        return
+
+    n_pts     = int(viz_params.get('curve_n_points', 500))
+    sm_method = viz_params.get('post_smooth_method', 'None')
+    fs        = viz_params.get('fig_size', (10, 6))
+
+    fig_viz, ax_viz = plt.subplots(figsize=fs)
+
+    metrics_entries = []
+    any_drawn = False
+
+    for cfg in line_configs:
+        target = next((l for l in source_lines if l[0] == cfg['name']), None)
+        if target is None:
+            st.warning(f"Line '{cfg['name']}' not found, skipping.")
+            continue
+
+        x_v = np.array(target[1])
+        y_v = np.array(target[2])
+
+        if len(x_v) < min_points_viz:
+            st.warning(f"Line '{cfg['name']}': not enough points for {method} (need {min_points_viz}), skipping.")
+            continue
+
+        # ── Original data points ─────────────────────────────────────────────
+        if cfg['show_points']:
+            ax_viz.scatter(
+                x_v, y_v,
+                color=cfg['point_color'],
+                s=viz_params.get('data_point_size', 45),
+                alpha=viz_params.get('data_point_alpha', 0.85),
+                marker=viz_params.get('data_point_marker', 'o'),
+                edgecolors=viz_params.get('data_edge_color', '#ffffff'),
+                linewidths=viz_params.get('data_edge_width', 0.5),
+                label=f"{cfg['name']} (data)",
+                zorder=int(viz_params.get('data_point_zorder', 3)),
+            )
+
+        # ── Fit & draw ───────────────────────────────────────────────────────
+        if cfg['show_fit']:
+            if is_parametric:
+                _render_parametric_line(
+                    ax_viz, cfg, x_v, y_v,
+                    fit_params, viz_params, n_pts,
+                    line_configs, metrics_entries
+                )
+            else:
+                _render_functional_line(
+                    ax_viz, cfg, x_v, y_v,
+                    method, fit_params, fit_funcs, plot_funcs,
+                    viz_params, n_pts, line_configs, metrics_entries
+                )
+
+        any_drawn = True
+
+    if not any_drawn:
+        st.error("No lines could be plotted.")
+        plt.close(fig_viz)
+        return
+
+    # ── Build metrics box ────────────────────────────────────────────────────
+    m_text = None
+    if metrics_entries:
+        if is_parametric:
+            if len(metrics_entries) == 1:
+                e = metrics_entries[0]
+                m_text = (f"Fit Score: {e['fit_score']:.1f}/100\n"
+                          f"Avg Dist: {e['avg_distance']:.4f}\n"
+                          f"NRMSE: {e['nrmse']:.2f}%\n"
+                          f"Smoothness: {e['smoothness']:.6f}")
+            else:
+                lines_txt = []
+                for e in metrics_entries:
+                    lines_txt.append(f"{e['name']}: Score={e['fit_score']:.1f}, "
+                                     f"Smooth={e['smoothness']:.4f}")
+                m_text = "\n".join(lines_txt)
+        else:
+            if len(metrics_entries) == 1:
+                m_text = f"R² = {metrics_entries[0]['r2']:.5f}"
+            else:
+                m_text = "\n".join(f"{e['name']}: R²={e['r2']:.4f}" for e in metrics_entries)
+        if sm_method != 'None':
+            m_text = (m_text or "") + f"\nPost-smooth: {sm_method}"
+
+    apply_plot_customizations(fig_viz, ax_viz, viz_params, metrics_text=m_text)
+
+    # ── Summary line ─────────────────────────────────────────────────────────
+    smooth_info = ""
+    if sm_method == "Moving Average":
+        smooth_info = f" | Moving Avg w={viz_params.get('post_smooth_window', 11)}"
+    elif sm_method == "Gaussian":
+        smooth_info = f" | Gaussian σ={viz_params.get('post_smooth_sigma', 10):.0f}"
+    elif sm_method == "Spline Resample":
+        smooth_info = f" | Spline s={viz_params.get('post_smooth_spline_s', 0.1):.2f}"
+
+    mode_label = f"Parametric: {method}" if is_parametric else method
+    st.write(f"**{mode_label}** | {len(line_configs)} line(s) | {n_pts} pts resolution{smooth_info}")
+
+    st.pyplot(fig_viz)
+    show_export_button(fig_viz, viz_params,
+                       filename_stem=f"custom_plot_{method.lower().replace(' ', '_')}")
+    plt.close(fig_viz)
+
+
+# ── Internal rendering helpers ────────────────────────────────────────────────
+
+def _render_functional_line(ax, cfg, x_v, y_v, method, fit_params,
+                             fit_funcs, plot_funcs, viz_params, n_pts,
+                             line_configs, metrics_entries):
+    """Fit a functional model and draw the line on ax."""
+    try:
+        coeffs_v, r2_v, desc_v = fit_funcs[method](x_v, y_v, **fit_params)
+    except Exception as e:
+        st.warning(f"Line '{cfg['name']}': fit failed — {e}")
+        return
+
+    if coeffs_v is None:
+        st.warning(f"Line '{cfg['name']}': {desc_v}")
+        return
+
+    metrics_entries.append({'name': cfg['name'], 'r2': r2_v})
+
+    # Extract rendered curve from temp figure
+    try:
+        fig_tmp = plot_funcs[method](x_v, y_v, coeffs_v, method, fit_params)
+        ax_tmp  = fig_tmp.axes[0]
+        line_xd, line_yd, line_label = None, None, desc_v
+        for artist in ax_tmp.get_lines():
+            xd_raw = np.array(artist.get_xdata())
+            yd_raw = np.array(artist.get_ydata())
+            if len(xd_raw) >= 2:
+                xi = np.linspace(float(xd_raw.min()), float(xd_raw.max()), n_pts)
+                yi = np.interp(xi, xd_raw, yd_raw)
+                line_xd, line_yd = xi, yi
+                line_label = artist.get_label() or desc_v
+                break
+        plt.close(fig_tmp)
+    except Exception as e:
+        st.warning(f"Line '{cfg['name']}': could not extract curve — {e}")
+        return
+
+    if line_xd is None:
+        return
+
+    line_xd, line_yd = smooth_rendered_line(line_xd, line_yd, viz_params)
+
+    label = (f"{cfg['name']} ({desc_v}, R²={r2_v:.3f})"
+             if len(line_configs) > 1 else line_label)
+    _draw_line_on_ax(ax, line_xd, line_yd, label, cfg, viz_params)
+
+
+def _render_parametric_line(ax, cfg, x_v, y_v, fit_params, viz_params,
+                             n_pts, line_configs, metrics_entries):
+    """Fit a parametric model and draw the curve on ax."""
+    from parametric_modes import generate_parametric_data, calculate_fit_metrics
+
+    # Build a single-line list for generate_parametric_data
+    dummy_line = [(cfg['name'], x_v, y_v, False, False)]
+    p = dict(fit_params)
+    p['n_points'] = n_pts
+
+    try:
+        results = generate_parametric_data(dummy_line, p)
+    except Exception as e:
+        st.warning(f"Line '{cfg['name']}': parametric fit failed — {e}")
+        return
+
+    if not results:
+        return
+
+    _, xs, ys, err = results[0]
+    if err or xs is None:
+        st.warning(f"Line '{cfg['name']}': {err or 'no result'}")
+        return
+
+    # Apply post-fit visual smoothing (only meaningful for non-exact parametric)
+    xs_s, ys_s = smooth_rendered_line(np.array(xs), np.array(ys), viz_params)
+
+    # Compute metrics
+    metrics = calculate_fit_metrics(x_v, y_v, xs_s, ys_s)
+    metrics['name'] = cfg['name']
+    metrics_entries.append(metrics)
+
+    method = fit_params.get('sub_mode', 'Parametric')
+    label = (f"{cfg['name']} ({method}, Score={metrics['fit_score']:.1f})"
+             if len(line_configs) > 1 else f"{method} (Score={metrics['fit_score']:.1f})")
+    _draw_line_on_ax(ax, xs_s, ys_s, label, cfg, viz_params)
+
+
+def _draw_line_on_ax(ax, x, y, label, cfg, viz_params):
+    """Apply all line styling and draw on ax."""
+    plot_kw = dict(
+        color=cfg['line_color'],
+        lw=viz_params['line_width'],
+        ls=viz_params['line_style'],
+        alpha=viz_params.get('line_alpha', 1.0),
+        label=label,
+        zorder=int(viz_params.get('line_zorder', 5)),
+    )
+    show_m = viz_params.get('show_markers', 'None')
+    if show_m in ("All points", "Every N points"):
+        plot_kw['marker']          = viz_params.get('marker', 'o')
+        plot_kw['markersize']      = viz_params.get('marker_size', 6)
+        plot_kw['markerfacecolor'] = cfg['line_color']
+        plot_kw['markeredgecolor'] = viz_params.get('marker_edge_color', '#ffffff')
+        plot_kw['markeredgewidth'] = viz_params.get('marker_edge_width', 1.0)
+        if show_m == "Every N points":
+            plot_kw['markevery'] = int(viz_params.get('marker_every', 10))
+    ax.plot(x, y, **plot_kw)
+
+
 # ── Apply function ────────────────────────────────────────────────────────────
 
 def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
     """
     Applies all visual customizations to an existing (fig, ax) pair.
-
-    Args:
-        fig:          matplotlib.figure.Figure
-        ax:           matplotlib.axes.Axes
-        params:       dict returned by visualization_ui()
-        r2:           float | None  — shown in metrics box if metrics_text is None
-        metrics_text: str | None    — full multi-line string for the metrics box;
-                      overrides auto R² text if supplied
     """
     ff = params.get('font_family', 'sans-serif')
     plt.rcParams['font.family'] = ff
 
-    # ── Figure background & size ──────────────────────────────────────────────
     fig.patch.set_facecolor(params.get('fig_bg_color', params.get('bg_color', '#ffffff')))
     fs = params.get('fig_size')
     if fs:
         fig.set_size_inches(fs)
     fig.set_dpi(params.get('dpi', 150))
 
-    # ── Axes background ───────────────────────────────────────────────────────
     ax.set_facecolor(params.get('bg_color', '#ffffff'))
 
-    # ── Axis scales ───────────────────────────────────────────────────────────
     x_scale = params.get('x_scale', 'linear')
     y_scale = params.get('y_scale', 'linear')
     try:
@@ -495,7 +845,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
     except Exception:
         ax.set_yscale('linear')
 
-    # ── Axis limits ───────────────────────────────────────────────────────────
     x_min, x_max = params.get('x_min', 0.0), params.get('x_max', 0.0)
     y_min, y_max = params.get('y_min', 0.0), params.get('y_max', 0.0)
     cur_xlim = ax.get_xlim()
@@ -515,7 +864,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
     if params.get('aspect_ratio', 'auto') != 'auto':
         ax.set_aspect(params['aspect_ratio'])
 
-    # ── Spines ───────────────────────────────────────────────────────────────
     axis_color = params.get('axis_color', '#000000')
     tick_width  = params.get('tick_width', 1.0)
     for side, spine in ax.spines.items():
@@ -528,9 +876,8 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
             spine.set_edgecolor(axis_color)
             spine.set_linewidth(tick_width)
 
-    # ── Ticks ─────────────────────────────────────────────────────────────────
     tick_dir = params.get('tick_direction', 'out')
-    tick_len = params.get('tick_length', 6)
+    tick_len  = params.get('tick_length', 6)
     ax.tick_params(which='major', direction=tick_dir, length=tick_len,
                    width=tick_width, colors=axis_color,
                    labelsize=params.get('font_size', 11), labelcolor=axis_color)
@@ -545,7 +892,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
     if y_rot:
         plt.setp(ax.get_yticklabels(), rotation=y_rot, ha='right')
 
-    # ── Tick locators ─────────────────────────────────────────────────────────
     maj_x = params.get('major_x_step', 0.0)
     maj_y = params.get('major_y_step', 0.0)
     min_x = params.get('minor_x_step', 0.0)
@@ -572,13 +918,12 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
     elif y_scale == 'log':
         ax.yaxis.set_major_locator(LogLocator())
 
-    # ── Grid ─────────────────────────────────────────────────────────────────
     grid_color = params.get('grid_color', '#cccccc')
     grid_ls    = LINE_STYLES.get(params.get('grid_linestyle', 'Solid'), '-')
     grid_lw    = params.get('grid_linewidth', 0.8)
     grid_alpha = params.get('grid_alpha', 0.7)
 
-    ax.set_axisbelow(True)  # grid behind data
+    ax.set_axisbelow(True)
     if params.get('show_grid', True):
         ax.grid(True, which='major', color=grid_color, linestyle=grid_ls,
                 linewidth=grid_lw, alpha=grid_alpha, zorder=0)
@@ -591,7 +936,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
                 linewidth=max(0.2, grid_lw * 0.45),
                 alpha=params.get('minor_grid_alpha', 0.35), zorder=0)
 
-    # ── Title ─────────────────────────────────────────────────────────────────
     title = params.get('title', '')
     if title:
         ts = params.get('title_style', 'normal')
@@ -605,14 +949,12 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
             fontstyle='italic' if 'italic' in ts else 'normal',
         )
 
-    # ── Axis labels ───────────────────────────────────────────────────────────
     lkw = dict(fontsize=params.get('label_size', 13),
                color=params.get('label_color', '#000000'),
                fontfamily=ff)
     ax.set_xlabel(params.get('xlabel', 'X'), **lkw)
     ax.set_ylabel(params.get('ylabel', 'Y'), **lkw)
 
-    # ── Line shadow ───────────────────────────────────────────────────────────
     if params.get('line_shadow', False):
         sw = params.get('shadow_width', 4)
         sc = params.get('shadow_color', '#888888')
@@ -623,7 +965,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
                 pe.Normal()
             ])
 
-    # ── Fill under fitted line ────────────────────────────────────────────────
     if params.get('fill_under_line', False):
         for artist in ax.get_lines():
             xd, yd = artist.get_xdata(), artist.get_ydata()
@@ -636,7 +977,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
                 )
                 break
 
-    # ── Reference lines ───────────────────────────────────────────────────────
     if params.get('hline_enabled', False):
         lbl = params.get('hline_label', '') or None
         ax.axhline(y=params.get('hline_y', 0.0),
@@ -652,7 +992,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
                    linewidth=params.get('vline_width', 1.0),
                    label=lbl, zorder=2)
 
-    # ── Metrics / R² box ─────────────────────────────────────────────────────
     if params.get('show_r2_box', True) and (r2 is not None or metrics_text is not None):
         loc_coords = {
             "upper left":  (0.03, 0.97, 'top',    'left'),
@@ -662,7 +1001,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
         }
         bx, by, bva, bha = loc_coords.get(
             params.get('r2_box_loc', 'upper left'), (0.03, 0.97, 'top', 'left'))
-
         text = metrics_text if metrics_text is not None else f"R² = {r2:.5f}"
         ax.text(
             bx, by, text,
@@ -679,7 +1017,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
             zorder=10,
         )
 
-    # ── Legend ────────────────────────────────────────────────────────────────
     if params.get('show_legend', True):
         handles, labels = ax.get_legend_handles_labels()
         if handles:
@@ -709,7 +1046,6 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
         if leg:
             leg.remove()
 
-    # ── Layout ────────────────────────────────────────────────────────────────
     if params.get('constrained_layout', False):
         fig.set_constrained_layout(True)
     elif params.get('tight_layout', True):
@@ -726,21 +1062,12 @@ def apply_plot_customizations(fig, ax, params, r2=None, metrics_text=None):
         )
 
 
-
 # ── Curve smoothing helper ────────────────────────────────────────────────────
 
 def smooth_rendered_line(x, y, params):
     """
     Applies a post-fit visual smoothing pass to already-computed (x, y) curve arrays.
-    This does NOT change the underlying model — it only affects rendering.
-
-    Args:
-        x, y:   numpy arrays of the rendered fitted line points
-        params: dict from visualization_ui()
-
-    Returns:
-        x_out, y_out — smoothed arrays (x unchanged for Moving Average / Gaussian;
-                        resampled for Spline Resample)
+    Does NOT change the underlying model — only affects rendering.
     """
     method = params.get('post_smooth_method', 'None')
     if method == 'None' or len(x) < 5:
@@ -753,12 +1080,9 @@ def smooth_rendered_line(x, y, params):
         w = int(params.get('post_smooth_window', 11))
         w = max(3, w if w % 2 == 1 else w + 1)
         pad = w // 2
-        # reflect-pad to avoid edge shrinkage
         y_pad = np.pad(y, pad, mode='reflect')
         kernel = np.ones(w) / w
-        y_out = np.convolve(y_pad, kernel, mode='valid')
-        # trim back to original length
-        y_out = y_out[:len(y)]
+        y_out = np.convolve(y_pad, kernel, mode='valid')[:len(y)]
         x_out = x
 
     elif method == 'Gaussian':
@@ -770,34 +1094,29 @@ def smooth_rendered_line(x, y, params):
     elif method == 'Spline Resample':
         from scipy.interpolate import UnivariateSpline
         s_factor = float(params.get('post_smooth_spline_s', 0.1))
-        # scale s by data variance so 0–1 maps meaningfully
         s_scaled = s_factor * len(x) * float(np.var(y))
         try:
             spl = UnivariateSpline(x, y, s=s_scaled, k=3)
             x_out = np.linspace(x[0], x[-1], len(x))
             y_out = spl(x_out)
         except Exception:
-            # fall back to no smoothing if spline fails (e.g. non-monotonic x)
             x_out, y_out = x, y
-
     else:
         return x, y
 
-    if preserve:
+    if preserve and len(y_out) >= 2:
         y_out[0]  = y_first
         y_out[-1] = y_last
 
     return x_out, y_out
 
 
-
+# ── Export helpers ────────────────────────────────────────────────────────────
 
 def export_figure(fig, params):
     """
     Serialize the figure to a BytesIO buffer in the chosen format.
-
-    Returns:
-        (buf, mime_type, file_extension)
+    Returns (buf, mime_type, file_extension).
     """
     fmt         = params.get('export_format', 'png')
     transparent = params.get('export_transparent', False)
@@ -821,7 +1140,6 @@ def export_figure(fig, params):
 def show_export_button(fig, params, filename_stem="plot"):
     """
     Renders a Streamlit download button for the current figure.
-    Call this after st.pyplot(fig).
     """
     buf, mime, ext = export_figure(fig, params)
     st.download_button(
