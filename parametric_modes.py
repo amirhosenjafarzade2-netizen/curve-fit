@@ -32,8 +32,20 @@ def parametric_ui():
     smoothness_mode = st.radio("Smoothness input mode", ["Simple (0–10 scale)", "Raw s value (advanced)"],
                                horizontal=True, key="smooth_mode")
     if smoothness_mode == "Simple (0–10 scale)":
-        simple_s = st.slider("Smoothness", min_value=0.0, max_value=10.0, value=0.0, step=0.1,
-                             help="0 = interpolate exactly. 1–3 = gentle. 5+ = heavy smoothing. Internally scaled by n·σ².")
+        col1, col2 = st.columns([3, 1])
+        with col1:
+            slider_val = st.slider(
+                "Smoothness", min_value=0.0, max_value=10.0, value=0.0, step=0.1,
+                help="0 = interpolate exactly. 1–3 = gentle. 5+ = heavy smoothing. Internally scaled by n·σ².",
+                key="smooth_slider"
+            )
+        with col2:
+            simple_s = st.number_input(
+                "Fine-tune", min_value=0.0, max_value=10.0,
+                value=float(slider_val), step=0.01, format="%.2f",
+                help="Type a value with 0.01 precision. Overrides the slider.",
+                key="smooth_numbox"
+            )
         params['smoothness'] = simple_s
         params['smoothness_simple'] = True   # flag to auto-scale in generate
     else:
