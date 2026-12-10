@@ -10,71 +10,128 @@ from scipy.ndimage import gaussian_filter1d
 from statsmodels.nonparametric.smoothers_lowess import lowess
 import pywt
 
-def parse_excel(uploaded_file, min_points=2, average_duplicates=True, sort_by_x=True):
+def _warn(warnings, message):
+    """Collect a warning message (or print it if no collector was supplied)."""
+    if warnings is None:
+        print(f"Warning: {message}")
+    else:
+        warnings.append(message)
+
+def _to_float(value):
+    """Convert a cell value to float; returns NaN if it is not numeric. Accepts decimal commas in text cells."""
+    if value is None:
+        return np.nan
+    if isinstance(value, str):
+        value = value.strip().replace(',', '.')
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return np.nan
+
+def build_line(name, x_raw, y_raw, min_points=2, average_duplicates=True, sort_by_x=True, has_invalid_x=False):
     """
-    Parse Excel file to extract line data.
+    Single cleaning routine shared by every input path (Excel multi-line, column/range selection, pasted data).
+    Args:
+        name: Line name
+        x_raw, y_raw: Sequences of x / y values (non-numeric / non-finite pairs are dropped)
+        min_points: Minimum number of valid points required
+        average_duplicates: If True, average y-values for duplicate x-values
+        sort_by_x: If True sort by x (functional modes); if False keep the original order (parametric modes)
+        has_invalid_x: Flag carried through if the caller already dropped invalid cells
+    Returns:
+        (line_name, x, y, has_duplicates, has_invalid_x) or None if fewer than min_points valid points remain
+    """
+    x = pd.to_numeric(pd.Series(x_raw), errors='coerce').to_numpy(dtype=float)
+    y = pd.to_numeric(pd.Series(y_raw), errors='coerce').to_numpy(dtype=float)
+    finite = np.isfinite(x) & np.isfinite(y)
+    x, y = x[finite], y[finite]
+    if len(x) < min_points:
+        return None
+    if average_duplicates:
+        # sort=False keeps first-appearance order so parametric data is never reordered
+        grouped = pd.DataFrame({'x': x, 'y': y}).groupby('x', as_index=False, sort=sort_by_x).mean()
+        x = grouped['x'].to_numpy()
+        y = grouped['y'].to_numpy()
+    elif sort_by_x:
+        order = np.argsort(x, kind='stable')
+        x, y = x[order], y[order]
+    if len(x) < min_points:
+        return None
+    has_duplicates = len(np.unique(x)) != len(x)
+    return (name, x, y, has_duplicates, has_invalid_x)
+
+def extract_raw_lines(df, warnings=None):
+    """
+    Split a sheet in the multi-line layout into raw lines.
+    Layout: line name in column A (column B empty), then x in A / y in B below it; a new name starts the next line.
+    Returns: list of (line_name, x_values, y_values, has_invalid_x)
+    """
+    if df.shape[1] == 0:
+        return []
+    col_a = df.iloc[:, 0].tolist()
+    col_b = df.iloc[:, 1].tolist() if df.shape[1] > 1 else [np.nan] * len(col_a)
+    n_rows = len(col_a)
+    raw_lines = []
+    row = 0
+    while row < n_rows:
+        if not pd.isna(col_a[row]) and pd.isna(col_b[row]):
+            line_name = str(col_a[row]).strip()
+            x_data, y_data = [], []
+            invalid_x = False
+            row += 1
+            while row < n_rows and not pd.isna(col_a[row]) and not pd.isna(col_b[row]):
+                x_val, y_val = _to_float(col_a[row]), _to_float(col_b[row])
+                if np.isnan(x_val) or np.isnan(y_val):
+                    _warn(warnings, f"Line '{line_name}' has an invalid x or y at row {row + 1}: x={col_a[row]}, y={col_b[row]}")
+                    invalid_x = True
+                else:
+                    x_data.append(x_val)
+                    y_data.append(y_val)
+                row += 1
+            raw_lines.append((line_name, x_data, y_data, invalid_x))
+        else:
+            row += 1
+    return raw_lines
+
+def parse_lines_from_dataframe(df, min_points=2, average_duplicates=True, sort_by_x=True, warnings=None):
+    """
+    Parse a sheet (DataFrame read with header=None) in the multi-line layout.
+    Returns:
+        lines: List of tuples (line_name, x_data, y_data, has_duplicates, has_invalid_x)
+        skipped_lines: Line names with duplicate x values that were not averaged
+    """
+    lines = []
+    skipped_lines = []
+    for line_name, x_data, y_data, invalid_x in extract_raw_lines(df, warnings):
+        line = build_line(line_name, x_data, y_data, min_points, average_duplicates, sort_by_x, invalid_x)
+        if line is None:
+            _warn(warnings, f"Line '{line_name}' skipped: only {len(x_data)} valid points (need at least {min_points}).")
+            continue
+        if line[3] and not average_duplicates:
+            _warn(warnings, f"Line '{line_name}' has duplicate x values, may be skipped for Spline, Savitzky-Golay, LOWESS, "
+                            f"Exponential Smoothing, Gaussian Smoothing, or Wavelet Denoising.")
+            skipped_lines.append(line_name)
+        lines.append(line)
+    return lines, skipped_lines
+
+def parse_excel(uploaded_file, min_points=2, average_duplicates=True, sort_by_x=True, sheet_name=0, warnings=None):
+    """
+    Parse an Excel file in the multi-line layout (kept for backward compatibility).
     Args:
         uploaded_file: Excel file object
         min_points: Minimum number of valid points required for a line
         average_duplicates: If True, average y-values for duplicate x-values
-        sort_by_x: If True, sort data by x-values (for functional modes); if False, preserve original order (for parametric modes)
+        sort_by_x: If True, sort data by x-values (functional modes); if False, preserve original order (parametric modes)
+        sheet_name: Sheet to read (name or index)
     Returns:
         lines: List of tuples (line_name, x_data, y_data, has_duplicates, has_invalid_x)
         skipped_lines: List of line names skipped due to issues
     """
     try:
-        df = pd.read_excel(uploaded_file, header=None, engine='openpyxl')
+        df = pd.read_excel(uploaded_file, header=None, engine='openpyxl', sheet_name=sheet_name)
     except Exception as e:
         raise ValueError(f"Failed to read Excel file: {str(e)}")
-    lines = []
-    skipped_lines = []
-    row = 0
-    while row < df.shape[0]:
-        if not pd.isna(df.iloc[row, 0]) and pd.isna(df.iloc[row, 1]):
-            line_name = str(df.iloc[row, 0]).strip()
-            x_data = []
-            y_data = []
-            row += 1
-            invalid_x = False
-            while row < df.shape[0]:
-                if (not pd.isna(df.iloc[row, 0]) and pd.isna(df.iloc[row, 1])) or pd.isna(df.iloc[row, 0]):
-                    break
-                if not pd.isna(df.iloc[row, 1]):
-                    raw_x = df.iloc[row, 0]
-                    x_val = pd.to_numeric(raw_x, errors='coerce')
-                    y_val = pd.to_numeric(df.iloc[row, 1], errors='coerce')
-                    if pd.isna(x_val) or pd.isna(y_val):
-                        print(f"Warning: Line '{line_name}' has invalid x or y at row {row+1}: x={raw_x}, y={df.iloc[row, 1]}")
-                        invalid_x = True
-                    else:
-                        x_data.append(float(x_val))
-                        y_data.append(float(y_val))
-                row += 1
-            if len(x_data) >= min_points:
-                if average_duplicates:
-                    # Aggregate duplicates by averaging y values
-                    df_temp = pd.DataFrame({'x': x_data, 'y': y_data})
-                    df_temp = df_temp.groupby('x', as_index=False).mean()
-                    x_data = df_temp['x'].to_numpy()
-                    y_data = df_temp['y'].to_numpy()
-                    has_duplicates = len(x_data) != len(np.unique(x_data))
-                else:
-                    has_duplicates = len(np.unique(x_data)) != len(x_data)
-                # Sort by x only if requested (for functional modes)
-                if sort_by_x:
-                    sorted_data = sorted(zip(x_data, y_data))
-                    x_data, y_data = zip(*sorted_data) if sorted_data else ([], [])
-                x_data = np.array(x_data)
-                y_data = np.array(y_data)
-                if has_duplicates and not average_duplicates:
-                    print(f"Warning: Line '{line_name}' has duplicate x values, may be skipped for Spline, Savitzky-Golay, LOWESS, Exponential Smoothing, Gaussian Smoothing, or Wavelet Denoising.")
-                    skipped_lines.append(line_name)
-                lines.append((line_name, x_data, y_data, has_duplicates, invalid_x))
-            else:
-                print(f"Warning: Line '{line_name}' skipped: only {len(x_data)} valid points (need at least {min_points}).")
-        else:
-            row += 1
-    return lines, skipped_lines
+    return parse_lines_from_dataframe(df, min_points, average_duplicates, sort_by_x, warnings)
 
 def suggest_best_poly_degree(x, y, max_degree=10):
     best_degree = 1
