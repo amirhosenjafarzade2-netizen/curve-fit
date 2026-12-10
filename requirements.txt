@@ -9,3 +9,4 @@ openpyxl
 statsmodels
 pywavelets
 sympy
+xlrd
