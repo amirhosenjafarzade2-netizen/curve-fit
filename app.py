@@ -9,8 +9,9 @@ import numpy as np
 import matplotlib.pyplot as plt
 import io
 import random
-from utils import parse_excel, suggest_best_method, fit_polynomial, fit_exponential, fit_logarithmic, fit_compound_poly_log, fit_spline, fit_savgol, fit_lowess, fit_exponential_smoothing, fit_gaussian_smoothing, fit_wavelet_denoising
+from utils import suggest_best_method, fit_polynomial, fit_exponential, fit_logarithmic, fit_compound_poly_log, fit_spline, fit_savgol, fit_lowess, fit_exponential_smoothing, fit_gaussian_smoothing, fit_wavelet_denoising
 from plotting import plot_fit
+from data_input import load_data_ui
 from random_forest import fit_random_forest, plot_random_forest, random_forest_ui
 from smooth_data import smooth_data_ui, generate_smoothed_data, create_smoothed_excel
 from outlier_cleaner import outlier_cleaner_ui, detect_outliers, plot_cleaned_data, create_cleaned_excel
@@ -70,7 +71,7 @@ with st.expander("View Guides", expanded=False):
 
     if selected_guide == "General Instructions":
         st.markdown("""
-        1. Upload an Excel file with line data: Line name in column A (B empty), then x in A, y in B below it (next line after an empty row, similarly).
+        1. Choose a data source: (a) Excel multi-line format (line name in column A with B empty, then x in A and y in B below it; next line after an empty row), (b) Excel with selected columns and rows (pick the X column, one or more Y columns and a row range), (c) Excel with custom cell ranges (e.g. X = A2:A40, Y = C2:C40, one table row per line), or (d) paste x and y values directly.
         2. Choose a mode: Curve Fit (single method with parameters), Visual Comparison with Graphs (compare all methods), Download Smoothed Data (generate smoothed curves), Outlier Detection and Cleaning (remove outliers and fit), Parametric Fitting (fit non-functional curves like circles or vertical lines), or Plot Customization (advanced rendering with functional or parametric methods).
         3. For Curve Fit, select a fitting method and parameters. For Visual Comparison, choose all lines or n random lines to compare methods. For Download Smoothed Data, select a method, parameters, and number of points. For Outlier Detection, choose an outlier detection method or number of outliers. For Parametric Fitting, select a sub-mode (e.g., Parametric Spline, Path Interpolation) and parameters.
         4. For functional modes (Curve Fit, Visual Comparison, etc.), optionally enable averaging of y values for duplicate x values to enable splines and smoothing methods.
@@ -79,6 +80,12 @@ with st.expander("View Guides", expanded=False):
         """)
     elif selected_guide == "Excel Format Guide":
         st.markdown("""
+        **Input options:**
+        - **Multi-line format**: Line name in column A (B empty), then x in A, y in B below it, blank row, next line. Pick the sheet if the workbook has several.
+        - **Select columns and rows**: Choose the X column, one or more Y columns (each becomes a line) and the first/last row. Tick the header option if the first row holds names.
+        - **Custom cell ranges**: One table row per line with Excel ranges such as `A2:A40` (column) or `A1:K1` (row). X and Y ranges must be the same length; ranges past the end of the data are clipped.
+        - **Paste**: Paste two columns (x then y per row, e.g. copied from Excel) or separate x and y lists. Tabs, spaces, commas and semicolons are accepted, as are decimal commas (1,5). You can paste several lines.
+
         **Output Excel Guide (Curve Fit, Visual Comparison):**
         - **Columns**: 'Line Name', then coefficients/parameters, followed by R².
         - **Smoothed Data, Outlier Cleaning, and Parametric Fitting Excel Format**: Similar to input: Line name in column A (B empty), then x in A, y in B below it, empty row, next line, etc.
@@ -138,17 +145,18 @@ with st.expander("View Guides", expanded=False):
         - **Export**: Download the rendered plot as PNG, PDF, SVG, or EPS.
         """)
 
-uploaded_file = st.file_uploader("Upload Excel file", type=["xlsx", "xls"])
 average_duplicates = st.checkbox(
     "Average y values for duplicate x values (enables splines and other smoothing methods for functional modes)",
     value=True
 )
 
-if uploaded_file:
+data = load_data_ui(average_duplicates)
+
+if data is not None:
     try:
-        lines, skipped_lines = parse_excel(uploaded_file, average_duplicates=average_duplicates)
+        lines, lines_param, skipped_lines = data
         if not lines:
-            st.error("No valid lines found in the file.")
+            st.error("No valid lines found.")
         else:
             st.success(f"Found {len(lines)} valid lines.")
             if skipped_lines and not average_duplicates:
@@ -156,9 +164,6 @@ if uploaded_file:
                     f"Skipped {len(skipped_lines)} lines due to duplicate x values "
                     f"(not suitable for splines or smoothing methods): {', '.join(skipped_lines)}"
                 )
-
-            # Re-parse without sorting for parametric modes (used in Parametric Fitting and Plot Customization)
-            lines_param, _ = parse_excel(uploaded_file, average_duplicates=False, sort_by_x=False)
 
             show_suggestions = st.radio(
                 "Show suggested best method for each line? (Functional modes only)",
@@ -534,4 +539,4 @@ if uploaded_file:
                 )
 
     except ValueError as e:
-        st.error(f"Failed to read Excel file: {str(e)}")
+        st.error(f"Failed to process data: {str(e)}")
